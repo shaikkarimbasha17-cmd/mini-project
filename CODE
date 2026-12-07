@@ -1,0 +1,242 @@
+module smart_home_scheduler (
+    input wire clk,
+    input wire reset,
+
+    input wire schedule_enable,
+    input wire energy_saving_mode,
+
+    // Simulated current time
+    input wire [4:0] current_hour,
+    input wire [5:0] current_minute,
+
+    // Schedule times in minutes from midnight
+    input wire [10:0] light_start,
+    input wire [10:0] light_stop,
+
+    input wire [10:0] fan_start,
+    input wire [10:0] fan_stop,
+
+    input wire [10:0] pump_start,
+    input wire [10:0] pump_stop,
+
+    input wire [10:0] heater_start,
+    input wire [10:0] heater_stop,
+
+    // Available power budget in watts
+    input wire [11:0] power_limit,
+
+    // Appliance outputs
+    output reg light_on,
+    output reg fan_on,
+    output reg pump_on,
+    output reg heater_on,
+
+    output wire schedule_active,
+    output reg overload_alarm,
+    output reg [11:0] power_used,
+
+    // FSM state for waveform observation
+    output reg [2:0] state
+);
+
+    // FSM state encoding
+    localparam IDLE           = 3'b000;
+    localparam READ_SCHEDULE  = 3'b001;
+    localparam COMPARE_TIME   = 3'b010;
+    localparam APPLY_SCHEDULE = 3'b011;
+    localparam MONITOR        = 3'b100;
+
+    // Convert hour and minute into minutes from midnight
+    wire [10:0] current_time;
+
+    assign current_time =
+        (current_hour * 11'd60) + current_minute;
+
+    // Schedule match signals
+    reg want_light;
+    reg want_fan;
+    reg want_pump;
+    reg want_heater;
+
+    // Final priority decisions
+    reg grant_light;
+    reg grant_fan;
+    reg grant_pump;
+    reg grant_heater;
+
+    integer available_budget;
+    integer requested_power;
+    integer remaining_budget;
+
+    // Check whether current time is within a schedule.
+    // Also supports schedules crossing midnight.
+    function is_in_window;
+        input [10:0] now_time;
+        input [10:0] start_time;
+        input [10:0] stop_time;
+
+        begin
+            if (start_time == stop_time)
+                is_in_window = 1'b0;
+            else if (start_time < stop_time)
+                is_in_window =
+                    (now_time >= start_time) &&
+                    (now_time < stop_time);
+            else
+                is_in_window =
+                    (now_time >= start_time) ||
+                    (now_time < stop_time);
+        end
+    endfunction
+
+    // Step 1: Check programmed schedules
+    always @(*) begin
+
+        want_light = 1'b0;
+        want_fan   = 1'b0;
+        want_pump  = 1'b0;
+        want_heater = 1'b0;
+
+        if (schedule_enable) begin
+
+            want_light = is_in_window(
+                current_time, light_start, light_stop
+            );
+
+            want_fan = is_in_window(
+                current_time, fan_start, fan_stop
+            );
+
+            want_pump = is_in_window(
+                current_time, pump_start, pump_stop
+            );
+
+            want_heater = is_in_window(
+                current_time, heater_start, heater_stop
+            );
+
+        end
+    end
+
+    // Step 2: Priority-based power management
+    // Priority: Pump > Light > Fan > Heater
+    // Energy-saving mode uses 75% of the configured budget.
+    always @(*) begin
+
+        available_budget = power_limit;
+
+        if (energy_saving_mode)
+            available_budget = (power_limit * 3) / 4;
+
+        requested_power = 0;
+
+        if (want_pump)
+            requested_power = requested_power + 500;
+
+        if (want_light)
+            requested_power = requested_power + 100;
+
+        if (want_fan)
+            requested_power = requested_power + 80;
+
+        if (want_heater)
+            requested_power = requested_power + 1000;
+
+        remaining_budget = available_budget;
+
+        grant_pump  = 1'b0;
+        grant_light = 1'b0;
+        grant_fan   = 1'b0;
+        grant_heater = 1'b0;
+
+        // Highest priority: Water pump
+        if (want_pump && remaining_budget >= 500) begin
+            grant_pump = 1'b1;
+            remaining_budget = remaining_budget - 500;
+        end
+
+        // Second priority: Light
+        if (want_light && remaining_budget >= 100) begin
+            grant_light = 1'b1;
+            remaining_budget = remaining_budget - 100;
+        end
+
+        // Third priority: Fan
+        if (want_fan && remaining_budget >= 80) begin
+            grant_fan = 1'b1;
+            remaining_budget = remaining_budget - 80;
+        end
+
+        // Lowest priority: Heater
+        if (want_heater && remaining_budget >= 1000) begin
+            grant_heater = 1'b1;
+            remaining_budget = remaining_budget - 1000;
+        end
+
+    end
+
+    // Step 3: Five-state FSM
+    always @(posedge clk or posedge reset) begin
+
+        if (reset) begin
+
+            state <= IDLE;
+
+            light_on <= 1'b0;
+            fan_on <= 1'b0;
+            pump_on <= 1'b0;
+            heater_on <= 1'b0;
+
+            overload_alarm <= 1'b0;
+            power_used <= 12'd0;
+
+        end
+        else begin
+
+            case (state)
+
+                IDLE:
+                    state <= READ_SCHEDULE;
+
+                READ_SCHEDULE:
+                    state <= COMPARE_TIME;
+
+                COMPARE_TIME:
+                    state <= APPLY_SCHEDULE;
+
+                APPLY_SCHEDULE: begin
+
+                    light_on <= grant_light;
+                    fan_on <= grant_fan;
+                    pump_on <= grant_pump;
+                    heater_on <= grant_heater;
+
+                    power_used <=
+                        (grant_light * 100) +
+                        (grant_fan * 80) +
+                        (grant_pump * 500) +
+                        (grant_heater * 1000);
+
+                    overload_alarm <=
+                        (requested_power > available_budget);
+
+                    state <= MONITOR;
+
+                end
+
+                MONITOR:
+                    state <= IDLE;
+
+                default:
+                    state <= IDLE;
+
+            endcase
+
+        end
+    end
+
+    // At least one appliance is operating
+    assign schedule_active =
+        light_on | fan_on | pump_on | heater_on;
+
+endmodule

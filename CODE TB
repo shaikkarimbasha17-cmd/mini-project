@@ -1,0 +1,167 @@
+`timescale 1ns / 1ps
+
+module smart_home_scheduler_tb;
+
+    reg clk;
+    reg reset;
+
+    reg schedule_enable;
+    reg energy_saving_mode;
+
+    reg [4:0] current_hour;
+    reg [5:0] current_minute;
+
+    reg [10:0] light_start, light_stop;
+    reg [10:0] fan_start, fan_stop;
+    reg [10:0] pump_start, pump_stop;
+    reg [10:0] heater_start, heater_stop;
+
+    reg [11:0] power_limit;
+
+    wire light_on;
+    wire fan_on;
+    wire pump_on;
+    wire heater_on;
+
+    wire schedule_active;
+    wire overload_alarm;
+    wire [11:0] power_used;
+    wire [2:0] state;
+
+    // Instantiate top module
+    smart_home_scheduler DUT (
+        .clk(clk),
+        .reset(reset),
+
+        .schedule_enable(schedule_enable),
+        .energy_saving_mode(energy_saving_mode),
+
+        .current_hour(current_hour),
+        .current_minute(current_minute),
+
+        .light_start(light_start),
+        .light_stop(light_stop),
+
+        .fan_start(fan_start),
+        .fan_stop(fan_stop),
+
+        .pump_start(pump_start),
+        .pump_stop(pump_stop),
+
+        .heater_start(heater_start),
+        .heater_stop(heater_stop),
+
+        .power_limit(power_limit),
+
+        .light_on(light_on),
+        .fan_on(fan_on),
+        .pump_on(pump_on),
+        .heater_on(heater_on),
+
+        .schedule_active(schedule_active),
+        .overload_alarm(overload_alarm),
+        .power_used(power_used),
+
+        .state(state)
+    );
+
+    // Clock generation: 10 ns period
+    always #5 clk = ~clk;
+
+    // Apply a simulated time and allow FSM to complete one cycle
+    task check_time;
+        input [4:0] hour;
+        input [5:0] minute;
+
+        begin
+            @(negedge clk);
+            current_hour = hour;
+            current_minute = minute;
+
+            repeat (5) @(posedge clk);
+            #1;
+
+            $display(
+                "Time=%02d:%02d | Light=%b Fan=%b Pump=%b Heater=%b | Power=%0d W | Alarm=%b | FSM=%b",
+                current_hour,
+                current_minute,
+                light_on,
+                fan_on,
+                pump_on,
+                heater_on,
+                power_used,
+                overload_alarm,
+                state
+            );
+        end
+    endtask
+
+    initial begin
+
+        clk = 0;
+        reset = 1;
+
+        schedule_enable = 0;
+        energy_saving_mode = 0;
+
+        current_hour = 0;
+        current_minute = 0;
+
+        // Light: 18:00 to 23:00
+        light_start = 1080;
+        light_stop  = 1380;
+
+        // Fan: 10:00 to 22:00
+        fan_start = 600;
+        fan_stop  = 1320;
+
+        // Pump: 06:00 to 06:30
+        pump_start = 360;
+        pump_stop  = 390;
+
+        // Heater: 06:30 to 07:00
+        heater_start = 390;
+        heater_stop  = 420;
+
+        power_limit = 2000;
+
+        // Reset
+        #20;
+        reset = 0;
+        schedule_enable = 1;
+
+        // Normal schedule tests
+        check_time(5, 59);
+        check_time(6, 10);
+        check_time(6, 40);
+        check_time(10, 30);
+        check_time(18, 30);
+        check_time(23, 0);
+
+        // Priority test: Light and fan together
+        light_start = 1080;
+        light_stop  = 1380;
+        fan_start = 1080;
+        fan_stop  = 1320;
+
+        power_limit = 120;
+        check_time(19, 0);
+
+        // Energy-saving test
+        power_limit = 2000;
+        energy_saving_mode = 1;
+        check_time(19, 30);
+
+        // Disable scheduling
+        schedule_enable = 0;
+        check_time(20, 0);
+
+        $display("=================================");
+        $display("       SIMULATION COMPLETED");
+        $display("=================================");
+
+        $finish;
+
+    end
+
+endmodule
